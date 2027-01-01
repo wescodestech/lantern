@@ -1,7 +1,32 @@
 # lantern
 
-Lantern After Hours hospital transport and bed operations demo.
+Lantern After Hours is a local night-operations demo for a fictional regional medical center. Charge nurses open transport requests, transport leads assign a unit and record a handoff, and the night board keeps the result after reload.
 
-Local demo stack: Postgres, API, and Next.js, started with Docker Compose.
+## Run locally
 
-See [docs/architecture.md](docs/architecture.md) for the design, backlog, and roadmap.
+```bash
+docker compose up --build
+```
+
+- Web: http://localhost:3000
+- API: http://localhost:8080
+- Postgres: localhost:5432
+
+## Demo accounts
+
+Password for every account is `lantern`.
+
+| Username | Role |
+|---|---|
+| `charge` | Charge nurse |
+| `transport` | Transport lead |
+| `supervisor` | House supervisor |
+
+## Demo path
+
+1. Sign in as `charge` and create a transport request.
+2. Sign out, then sign in as `transport`.
+3. Assign a unit and record a handoff note.
+4. Reload the page and confirm the request stays `HANDED_OFF` with the note.
+
+See [docs/architecture.md](docs/architecture.md) for the product design.

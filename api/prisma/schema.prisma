@@ -1,0 +1,74 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CHARGE_NURSE
+  TRANSPORT_LEAD
+  SUPERVISOR
+}
+
+enum RequestStatus {
+  OPEN
+  ASSIGNED
+  HANDED_OFF
+}
+
+model User {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  passwordHash String
+  role         Role
+  displayName  String
+}
+
+model Unit {
+  id     String @id @default(cuid())
+  name   String @unique
+  kind   String
+  status String
+}
+
+model Request {
+  id          String        @id @default(cuid())
+  kind        String
+  patientRef  String
+  origin      String
+  destination String
+  severity    String
+  status      RequestStatus @default(OPEN)
+  createdAt   DateTime      @default(now())
+  assignment  Assignment?
+  handoffs    Handoff[]
+}
+
+model Assignment {
+  id        String   @id @default(cuid())
+  requestId String   @unique
+  unitId    String
+  leadName  String
+  createdAt DateTime @default(now())
+  request   Request  @relation(fields: [requestId], references: [id])
+}
+
+model Handoff {
+  id        String   @id @default(cuid())
+  requestId String
+  note      String
+  actorName String
+  createdAt DateTime @default(now())
+  request   Request  @relation(fields: [requestId], references: [id])
+}
+
+model AuditEvent {
+  id        String   @id @default(cuid())
+  actorName String
+  action    String
+  detail    String
+  createdAt DateTime @default(now())
+}
