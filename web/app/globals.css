@@ -357,6 +357,69 @@ textarea {
   font-family: var(--font-display), serif;
 }
 
+.chip {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.chip.ON_TIME,
+.chip.MET {
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.chip.AT_RISK {
+  color: #9a5b00;
+  border-color: #9a5b00;
+}
+
+.chip.OVERDUE,
+.chip.MISSED {
+  color: var(--stat);
+  border-color: var(--stat);
+}
+
+.escalated {
+  margin-bottom: 14px;
+}
+
+.escalated .clip {
+  border-left: 4px solid var(--stat);
+}
+
+.record {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.record h4 {
+  margin: 0 0 8px;
+}
+
+.record dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.record dt {
+  color: var(--muted);
+}
+
+.record dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .roster {
   display: flex;
   gap: 18px;

@@ -63,6 +63,24 @@ export class RequestsController {
     return this.workflow.handoff(this.actor(authorization), id, body.note);
   }
 
+  @Post("requests/:id/escalate")
+  escalate(
+    @Headers("authorization") authorization: string | undefined,
+    @Param("id") id: string,
+    @Body() body?: { reason?: string },
+  ) {
+    return this.workflow.escalate(this.actor(authorization), id, body?.reason ?? "");
+  }
+
+  @Post("requests/:id/escalation/acknowledge")
+  acknowledge(
+    @Headers("authorization") authorization: string | undefined,
+    @Param("id") id: string,
+    @Body() body?: { directive?: string },
+  ) {
+    return this.workflow.acknowledge(this.actor(authorization), id, body?.directive ?? "");
+  }
+
   private actor(authorization?: string) {
     const token = authorization?.replace("Bearer ", "");
     if (!token) {

@@ -1,5 +1,6 @@
 import { PrismaClient, Role } from "@prisma/client";
 import * as bcrypt from "bcryptjs";
+import { dueAtFor } from "../src/sla";
 
 const prisma = new PrismaClient();
 
@@ -35,6 +36,7 @@ async function main() {
 
   const existing = await prisma.request.count();
   if (existing === 0) {
+    const createdAt = new Date();
     await prisma.request.create({
       data: {
         kind: "transport",
@@ -42,6 +44,25 @@ async function main() {
         origin: "ED Bay 3",
         destination: "CT",
         severity: "urgent",
+        createdAt,
+        dueAt: dueAtFor("urgent", createdAt),
+      },
+    });
+  }
+
+  // Overdue demo request. Checked by patientRef so existing volumes get it once.
+  const overdue = await prisma.request.findFirst({ where: { patientRef: "LN-1038" } });
+  if (!overdue) {
+    const createdAt = new Date(Date.now() - 42 * 60_000);
+    await prisma.request.create({
+      data: {
+        kind: "transport",
+        patientRef: "LN-1038",
+        origin: "4 West",
+        destination: "MRI",
+        severity: "urgent",
+        createdAt,
+        dueAt: dueAtFor("urgent", createdAt),
       },
     });
   }
