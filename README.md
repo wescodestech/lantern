@@ -24,8 +24,8 @@ Password for every account is `lantern`.
 
 ## Demo path
 
-1. Sign in as `charge` and create a transport request.
-2. Sign out, then sign in as `transport`.
+1. Badge in as `charge` and open a transport request from the clipboard.
+2. Badge out, then sign in as `transport`.
 3. Assign a unit and record a handoff note.
 4. Reload the page and confirm the request stays `HANDED_OFF` with the note.
 
