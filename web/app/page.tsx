@@ -65,6 +65,35 @@ function timeOf(value: string) {
   return new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
+const STAGES = [
+  ["OPEN", "Open"],
+  ["ASSIGNED", "Assigned"],
+  ["HANDED_OFF", "Handed off"],
+] as const;
+
+// Facade windows for the sign-in drawing: x, y, lit.
+const HOUSE_WINDOWS: [number, number, boolean][] = [90, 135, 180, 225, 270, 350, 395, 500, 545, 620, 665, 710, 755, 800]
+  .flatMap((x) => [90, 135, 175, 215, 255].map((y) => [x, y] as const))
+  .filter(([x, y]) => (x > 330 && x < 590) || y >= 175)
+  .map(([x, y]) => [x, y, (x * 7 + y * 3) % 11 < 4]);
+
+function Lamp() {
+  return (
+    <svg className="lamp" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M8 7a4 4 0 0 1 8 0" fill="none" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M6 7h12l-1.5 3v8L18 21H6l1.5-3v-8z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+      <path className="flame" d="M12 10.5c2 2.2 2.4 3.4 2.4 4.3a2.4 2.4 0 0 1-4.8 0c0-.9.4-2.1 2.4-4.3z" />
+    </svg>
+  );
+}
+
+// Share of the dispatch limit still left, for the bar on each clip.
+function clockShare(request: RequestItem, elapsedSeconds: number) {
+  const limit = (Date.parse(request.sla.dueAt) - Date.parse(request.createdAt)) / 1000;
+  const remaining = request.sla.remainingSeconds - elapsedSeconds;
+  return remaining <= 0 ? 100 : Math.min(100, (remaining / limit) * 100);
+}
+
 export default function HomePage() {
   const [session, setSession] = useState<Session | null>(null);
   const [username, setUsername] = useState("charge");
@@ -83,6 +112,7 @@ export default function HomePage() {
   const [fetchedAt, setFetchedAt] = useState(0);
   // Only the newest fetch may update the board; a slow poll must not undo an action.
   const latestFetch = useRef(0);
+  const detailRef = useRef<HTMLElement>(null);
 
   async function refresh(token: string) {
     const sequence = ++latestFetch.current;
@@ -327,82 +357,211 @@ export default function HomePage() {
 
   if (!session) {
     return (
-      <div className="login">
+      <main className="login">
         <section className="ward">
+          <p className="brand">
+            <Lamp /> Lantern After Hours
+          </p>
           <div>
-            <div className="brand">Lantern After Hours</div>
             <h1>The house is on the board.</h1>
-            <p className="muted" style={{ maxWidth: "42ch" }}>
-              Unit census, bed holds, and transport live on one night whiteboard.
-            </p>
+            <p>Unit census, bed holds, and transport live on one night whiteboard.</p>
           </div>
-          <div className="ward-preview">
-            <div>
-              <span>Charge nurse</span>
-              <b>Opens requests</b>
-            </div>
-            <div>
-              <span>Transport lead</span>
-              <b>Assigns and hands off</b>
-            </div>
-            <div>
-              <span>House supervisor</span>
-              <b>Watches the night</b>
-            </div>
-          </div>
+          <svg className="house" viewBox="0 0 900 300" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+            <path className="far" d="M0 190H90V120H210V170H300V90H410V190H620V130H740V180H900V300H0Z" />
+            <path className="near" d="M60 300V150H330V70H590V150H850V300Z" />
+            {HOUSE_WINDOWS.map(([x, y, lit]) => (
+              <rect key={`${x}-${y}`} className={lit ? "lit" : ""} x={x} y={y} width="22" height="26" rx="1" />
+            ))}
+            <path className="cross" d="M453 88h14v14h14v14h-14v14h-14v-14h-14v-14h14z" />
+            <path className="door" d="M420 250h80v50h-80z" />
+          </svg>
         </section>
         <form className="station" onSubmit={login}>
-          <div className="brand">Night station</div>
-          <h1>Badge in</h1>
-          <p className="muted">Seeded overnight accounts. Password lantern.</p>
+          <h2>Badge in</h2>
+          <p className="muted">Pick a seeded overnight account. The password is lantern.</p>
           <div className="badges">
-            {DEMO_ACCOUNTS.map((account) => (
-              <button
-                key={account.username}
-                type="button"
-                className={username === account.username ? "active" : ""}
-                onClick={() => setUsername(account.username)}
-              >
-                {account.label}
-              </button>
-            ))}
+            {DEMO_ACCOUNTS.map((account) => {
+              const [name, role] = account.label.split(" · ");
+              return (
+                <button
+                  key={account.username}
+                  type="button"
+                  aria-pressed={username === account.username}
+                  onClick={() => setUsername(account.username)}
+                >
+                  <b>{name}</b>
+                  <span>{role}</span>
+                </button>
+              );
+            })}
           </div>
           <label>
             Username
-            <input value={username} onChange={(event) => setUsername(event.target.value)} />
+            <input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
           </label>
           <label>
             Password
-            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
           </label>
-          <button className="enter" type="submit">
+          {error ? (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <button className="primary" type="submit">
             Enter night station
           </button>
-          {error ? <p className="error">{error}</p> : null}
         </form>
-      </div>
+      </main>
     );
+  }
+
+  const overdueCount = requests.filter((request) => clockFor(request, elapsedSeconds).state === "OVERDUE").length;
+  const waitingCount = requests.filter((request) => request.status === "OPEN").length;
+  const freeUnits = units.filter((unit) => unit.status === "available").length;
+  const step = selected ? STAGES.findIndex(([status]) => status === selected.status) : -1;
+
+  // On narrow screens the detail sits below the clipboard, so bring it into view.
+  function openRequestDetail(id: string) {
+    setSelectedId(id);
+    if (!window.matchMedia("(max-width: 1080px)").matches) return;
+    window.requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "start" }));
   }
 
   return (
     <div className="app">
       <header className="top">
-        <strong>Lantern After Hours</strong>
-        <div className="clock">
-          NIGHT SHIFT · {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · HOUSE OPEN
-        </div>
-        <div>
-          {session.user.displayName}
+        <strong className="brand">
+          <Lamp /> Lantern After Hours
+        </strong>
+        <ul className="pulse" aria-label="House status">
+          <li className={overdueCount ? "alert" : ""}>
+            <b>{overdueCount}</b> overdue
+          </li>
+          <li>
+            <b>{waitingCount}</b> waiting
+          </li>
+          <li>
+            <b>{freeUnits}</b> of {units.length} units free
+          </li>
+        </ul>
+        <div className="shift">
+          <time>{now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
+          <span>
+            {session.user.displayName}
+            <small>Night shift</small>
+          </span>
           <button type="button" onClick={signOut}>
             Badge out
           </button>
         </div>
       </header>
 
-      <div className="floor">
-        <section className="census">
-          <h2>Unit census</h2>
-          <div>
+      {error || pollError ? (
+        <div className="alerts" role="alert">
+          {error ? <p className="error">{error}</p> : null}
+          {pollError ? <p className="error">{pollError}</p> : null}
+        </div>
+      ) : null}
+
+      <main className="floor">
+        <aside className="queue">
+          {escalated.length > 0 ? (
+            <section className="escalated" aria-label="Escalated">
+              <h2>Escalated ({escalated.length})</h2>
+              {escalated.map((request) => (
+                <button
+                  className="clip"
+                  key={request.id}
+                  type="button"
+                  onClick={() => openRequestDetail(request.id)}
+                >
+                  <span className="id">{request.patientRef}</span>
+                  <span className={`sev ${request.severity}`}>{request.severity}</span>
+                  <span className="route">{request.escalation?.reason}</span>
+                </button>
+              ))}
+            </section>
+          ) : null}
+          <h2>Transport clipboard</h2>
+          {requests.map((request) => {
+            const clock = clockFor(request, elapsedSeconds);
+            return (
+              <button
+                className={`clip ${request.status === "HANDED_OFF" ? "closed" : ""}`}
+                key={request.id}
+                type="button"
+                aria-pressed={selected?.id === request.id}
+                onClick={() => openRequestDetail(request.id)}
+              >
+                <span className="id">{request.patientRef}</span>
+                <span className={`sev ${request.severity}`}>{request.severity}</span>
+                <span className="route">
+                  {request.origin} → {request.destination}
+                </span>
+                <span className="stage">{request.status.replace("_", " ").toLowerCase()}</span>
+                <span className={`chip ${clock.state}`}>{clock.label}</span>
+                {request.status === "OPEN" ? (
+                  <span className={`fuse ${clock.state}`} aria-hidden="true">
+                    <i style={{ width: `${clockShare(request, elapsedSeconds)}%` }} />
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+          {requests.length === 0 ? <p className="muted">No requests on the clipboard.</p> : null}
+        </aside>
+
+        <section className="house-view">
+          {canCreate ? (
+            <form className="create" onSubmit={createRequest}>
+              <h2>New request</h2>
+              <label>
+                Patient
+                <input name="patientRef" placeholder="LN-2048" required />
+              </label>
+              <label>
+                Origin
+                <input name="origin" placeholder="ED Bay 2" required />
+              </label>
+              <label>
+                Destination
+                <input name="destination" placeholder="CT" required />
+              </label>
+              <label>
+                Severity
+                <select name="severity" defaultValue="urgent">
+                  <option value="routine">routine</option>
+                  <option value="urgent">urgent</option>
+                  <option value="stat">stat</option>
+                </select>
+              </label>
+              <button className="primary" type="submit">
+                Open request
+              </button>
+            </form>
+          ) : null}
+
+          <section className="census">
+            <header>
+              <h2>Unit census</h2>
+              <p className="key">
+                <span>
+                  <i /> Open
+                </span>
+                <span>
+                  <i className="taken" /> In use
+                </span>
+                <span>
+                  <i className="hold" /> Hold
+                </span>
+              </p>
+            </header>
             {censusRows.map(([name, row]) => (
               <article className="unit-row" key={name}>
                 <h3>{name}</h3>
@@ -418,251 +577,201 @@ export default function HomePage() {
                 </div>
               </article>
             ))}
-          </div>
-          <div className="timeline">
+          </section>
+
+          <section className="timeline">
             <h2>Shift timeline</h2>
             <ol>
               {timeline.length === 0 ? (
                 <li>
-                  <time>Now</time>
+                  <b>Now</b>
                   <span>No night traffic yet.</span>
                 </li>
               ) : (
                 timeline.map((item) => (
-                  <li key={item.id}>
-                    <time>{item.stamp}</time>
+                  <li key={item.id} className={item.stamp === "Escalated" ? "raised" : ""}>
+                    <b>{item.stamp}</b>
                     <span>{item.text}</span>
                   </li>
                 ))
               )}
             </ol>
-          </div>
+          </section>
         </section>
 
-        <aside className="queue">
-          {escalated.length > 0 ? (
-            <section className="escalated" aria-label="Escalated">
-              <h2>Escalated ({escalated.length})</h2>
-              {escalated.map((request) => (
-                <button className="clip" key={request.id} type="button" onClick={() => setSelectedId(request.id)}>
-                  <span className={`sev ${request.severity}`}>{request.severity}</span>
-                  <div className="id">{request.patientRef}</div>
-                  <div className="route">{request.escalation?.reason}</div>
-                </button>
-              ))}
-            </section>
-          ) : null}
-          <h2>Transport clipboard</h2>
-          {requests.map((request) => (
-            <button
-              className={`clip ${selected?.id === request.id ? "active" : ""}`}
-              key={request.id}
-              type="button"
-              onClick={() => setSelectedId(request.id)}
-            >
-              <span className={`sev ${request.severity}`}>{request.severity}</span>
-              <div className="id">{request.patientRef}</div>
-              <div className="route">
-                {request.origin} → {request.destination}
-              </div>
-              <div className="route">{request.status.replace("_", " ")}</div>
-              <div className={`chip ${clockFor(request, elapsedSeconds).state}`}>
-                {clockFor(request, elapsedSeconds).label}
-              </div>
-            </button>
-          ))}
-
-          {selected ? (
-            <section className="detail" aria-label="Request detail">
+        {selected ? (
+          <section className="detail" aria-label="Request detail" ref={detailRef}>
+            <header>
               <h3>{selected.patientRef}</h3>
-              <div>
-                {selected.origin} → {selected.destination}
-              </div>
-              <p className="muted">{selected.status.replace("_", " ")}</p>
-              {selected.status === "OPEN" && canMove ? (
-                <>
-                  <label>
-                    Assign unit
-                    <select
-                      value={selectedUnits[selected.id] || units[0]?.id || ""}
-                      onChange={(event) =>
-                        setSelectedUnits((current) => ({
-                          ...current,
-                          [selected.id]: event.target.value,
-                        }))
-                      }
-                    >
-                      {units.map((unit) => (
-                        <option key={unit.id} value={unit.id}>
-                          {unit.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button className="handoff" type="button" onClick={() => assign(selected.id)}>
-                    Assign and send
-                  </button>
-                </>
-              ) : null}
-              {selected.status === "ASSIGNED" && canMove ? (
-                <>
-                  <label>
-                    Handoff note
-                    <textarea
-                      value={notes[selected.id] || ""}
-                      placeholder="Patient received. Transport clear."
-                      onChange={(event) =>
-                        setNotes((current) => ({
-                          ...current,
-                          [selected.id]: event.target.value,
-                        }))
-                      }
-                    />
-                  </label>
-                  <button className="handoff" type="button" onClick={() => handoff(selected.id)}>
-                    Record handoff
-                  </button>
-                </>
-              ) : null}
-              {selected.handoffs.map((handoffItem) => (
-                <p key={handoffItem.id}>
-                  {handoffItem.actorName}: {handoffItem.note}
-                </p>
+              <span className={`sev ${selected.severity}`}>{selected.severity}</span>
+            </header>
+            <div className="trip">
+              <b>{selected.origin}</b>
+              <i aria-hidden="true" />
+              <b>{selected.destination}</b>
+            </div>
+            <ol className="steps" aria-label="Request progress">
+              {STAGES.map(([status, label], index) => (
+                <li
+                  key={status}
+                  className={index <= step ? "done" : ""}
+                  aria-current={index === step ? "step" : undefined}
+                >
+                  {label}
+                </li>
               ))}
-              {selected.escalation ? (
-                <div className="record">
-                  <h4>Escalation</h4>
-                  <dl>
-                    <dt>Reason</dt>
-                    <dd>{selected.escalation.reason}</dd>
-                    <dt>Raised</dt>
-                    <dd>
-                      {selected.escalation.raisedBy} at {timeOf(selected.escalation.createdAt)}
-                    </dd>
-                    {selected.escalation.acknowledgedAt ? (
-                      <>
-                        <dt>Acknowledged</dt>
-                        <dd>
-                          {selected.escalation.acknowledgedBy} at {timeOf(selected.escalation.acknowledgedAt)}
-                        </dd>
-                        <dt>Directive</dt>
-                        <dd>{selected.escalation.directive}</dd>
-                      </>
-                    ) : (
-                      <>
-                        <dt>Status</dt>
-                        <dd>Awaiting supervisor</dd>
-                      </>
-                    )}
-                  </dl>
-                </div>
-              ) : null}
-              {canEscalate ? (
-                <form
-                  onSubmit={(event) =>
-                    submitEscalation(
-                      event,
-                      `/requests/${selected.id}/escalate`,
-                      { reason: reasons[selected.id] || "" },
-                      "Could not escalate",
-                    )
-                  }
-                >
-                  <label>
-                    Escalation reason
-                    <textarea
-                      required
-                      maxLength={500}
-                      value={reasons[selected.id] || ""}
-                      onChange={(event) =>
-                        setReasons((current) => ({ ...current, [selected.id]: event.target.value }))
-                      }
-                    />
-                  </label>
-                  <button className="handoff" type="submit">
-                    Escalate
-                  </button>
-                </form>
-              ) : null}
-              {selected.escalation && !selected.escalation.acknowledgedAt && isSupervisor ? (
-                <form
-                  onSubmit={(event) =>
-                    submitEscalation(
-                      event,
-                      `/requests/${selected.id}/escalation/acknowledge`,
-                      { directive: directives[selected.id] || "" },
-                      "Could not acknowledge",
-                    )
-                  }
-                >
-                  <label>
-                    Supervisor directive
-                    <textarea
-                      required
-                      maxLength={500}
-                      value={directives[selected.id] || ""}
-                      onChange={(event) =>
-                        setDirectives((current) => ({ ...current, [selected.id]: event.target.value }))
-                      }
-                    />
-                  </label>
-                  <button className="handoff" type="submit">
-                    Acknowledge
-                  </button>
-                </form>
-              ) : null}
-            </section>
-          ) : null}
-
-          {canCreate ? (
-            <form className="detail" onSubmit={createRequest}>
-              <h3>New request</h3>
-              <div className="create-grid">
+            </ol>
+            <p className={`due ${clockFor(selected, elapsedSeconds).state}`}>
+              <span>Dispatch limit</span>
+              <b>{clockFor(selected, elapsedSeconds).label}</b>
+            </p>
+            {selected.status === "OPEN" && canMove ? (
+              <div className="act">
                 <label>
-                  Patient
-                  <input name="patientRef" placeholder="LN-2048" required />
-                </label>
-                <label>
-                  Origin
-                  <input name="origin" placeholder="ED Bay 2" required />
-                </label>
-                <label>
-                  Destination
-                  <input name="destination" placeholder="CT" required />
-                </label>
-                <label>
-                  Severity
-                  <select name="severity" defaultValue="urgent">
-                    <option value="routine">routine</option>
-                    <option value="urgent">urgent</option>
-                    <option value="stat">stat</option>
+                  Assign unit
+                  <select
+                    value={selectedUnits[selected.id] || units[0]?.id || ""}
+                    onChange={(event) =>
+                      setSelectedUnits((current) => ({
+                        ...current,
+                        [selected.id]: event.target.value,
+                      }))
+                    }
+                  >
+                    {units.map((unit) => (
+                      <option key={unit.id} value={unit.id}>
+                        {unit.name}
+                      </option>
+                    ))}
                   </select>
                 </label>
-                <button className="enter" type="submit">
-                  Open request
+                <button className="primary" type="button" onClick={() => assign(selected.id)}>
+                  Assign and send
                 </button>
               </div>
-            </form>
-          ) : null}
-          {error ? <p className="error">{error}</p> : null}
-          {pollError ? <p className="error">{pollError}</p> : null}
-        </aside>
-      </div>
+            ) : null}
+            {selected.status === "ASSIGNED" && canMove ? (
+              <div className="act">
+                <label>
+                  Handoff note
+                  <textarea
+                    value={notes[selected.id] || ""}
+                    placeholder="Patient received. Transport clear."
+                    onChange={(event) =>
+                      setNotes((current) => ({
+                        ...current,
+                        [selected.id]: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+                <button className="primary" type="button" onClick={() => handoff(selected.id)}>
+                  Record handoff
+                </button>
+              </div>
+            ) : null}
+            {selected.handoffs.map((handoffItem) => (
+              <blockquote key={handoffItem.id}>
+                <p>{handoffItem.note}</p>
+                <footer>{handoffItem.actorName}, handoff</footer>
+              </blockquote>
+            ))}
+            {selected.escalation ? (
+              <div className={`record ${selected.escalation.acknowledgedAt ? "settled" : ""}`}>
+                <h4>Escalation</h4>
+                <dl>
+                  <dt>Reason</dt>
+                  <dd>{selected.escalation.reason}</dd>
+                  <dt>Raised</dt>
+                  <dd>
+                    {selected.escalation.raisedBy} at {timeOf(selected.escalation.createdAt)}
+                  </dd>
+                  {selected.escalation.acknowledgedAt ? (
+                    <>
+                      <dt>Acknowledged</dt>
+                      <dd>
+                        {selected.escalation.acknowledgedBy} at {timeOf(selected.escalation.acknowledgedAt)}
+                      </dd>
+                      <dt>Directive</dt>
+                      <dd>{selected.escalation.directive}</dd>
+                    </>
+                  ) : (
+                    <>
+                      <dt>Status</dt>
+                      <dd>Awaiting supervisor</dd>
+                    </>
+                  )}
+                </dl>
+              </div>
+            ) : null}
+            {canEscalate ? (
+              <form
+                className="act"
+                onSubmit={(event) =>
+                  submitEscalation(
+                    event,
+                    `/requests/${selected.id}/escalate`,
+                    { reason: reasons[selected.id] || "" },
+                    "Could not escalate",
+                  )
+                }
+              >
+                <label>
+                  Escalation reason
+                  <textarea
+                    required
+                    maxLength={500}
+                    value={reasons[selected.id] || ""}
+                    onChange={(event) =>
+                      setReasons((current) => ({ ...current, [selected.id]: event.target.value }))
+                    }
+                  />
+                </label>
+                <button className="danger" type="submit">
+                  Escalate
+                </button>
+              </form>
+            ) : null}
+            {selected.escalation && !selected.escalation.acknowledgedAt && isSupervisor ? (
+              <form
+                className="act"
+                onSubmit={(event) =>
+                  submitEscalation(
+                    event,
+                    `/requests/${selected.id}/escalation/acknowledge`,
+                    { directive: directives[selected.id] || "" },
+                    "Could not acknowledge",
+                  )
+                }
+              >
+                <label>
+                  Supervisor directive
+                  <textarea
+                    required
+                    maxLength={500}
+                    value={directives[selected.id] || ""}
+                    onChange={(event) =>
+                      setDirectives((current) => ({ ...current, [selected.id]: event.target.value }))
+                    }
+                  />
+                </label>
+                <button className="primary" type="submit">
+                  Acknowledge
+                </button>
+              </form>
+            ) : null}
+          </section>
+        ) : null}
+      </main>
 
       <footer className="roster">
-        <span>On call</span>
-        <span>
-          <b>Hale</b> house
-        </span>
-        <span>
-          <b>Ortega</b> transport
-        </span>
-        <span>
-          <b>Chen</b> charge
-        </span>
+        <b>On call</b>
+        <span>Hale, house</span>
+        <span>Ortega, transport</span>
+        <span>Chen, charge</span>
         {units.map((unit) => (
-          <span key={unit.id}>
-            {unit.name} · {unit.status}
+          <span key={unit.id} className={`unit ${unit.status === "available" ? "free" : ""}`}>
+            {unit.name}, {unit.status}
           </span>
         ))}
       </footer>
