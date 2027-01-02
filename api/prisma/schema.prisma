@@ -19,6 +19,11 @@ enum RequestStatus {
   HANDED_OFF
 }
 
+enum EscalationTrigger {
+  SLA_BREACH
+  SUPERVISOR
+}
+
 model User {
   id           String   @id @default(cuid())
   username     String   @unique
@@ -43,8 +48,10 @@ model Request {
   severity    String
   status      RequestStatus @default(OPEN)
   createdAt   DateTime      @default(now())
+  dueAt       DateTime
   assignment  Assignment?
   handoffs    Handoff[]
+  escalation  Escalation?
 }
 
 model Assignment {
@@ -63,6 +70,19 @@ model Handoff {
   actorName String
   createdAt DateTime @default(now())
   request   Request  @relation(fields: [requestId], references: [id])
+}
+
+model Escalation {
+  id             String            @id @default(cuid())
+  requestId      String            @unique
+  trigger        EscalationTrigger
+  reason         String
+  raisedBy       String
+  createdAt      DateTime          @default(now())
+  acknowledgedBy String?
+  acknowledgedAt DateTime?
+  directive      String?
+  request        Request           @relation(fields: [requestId], references: [id])
 }
 
 model AuditEvent {

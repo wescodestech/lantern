@@ -32,10 +32,20 @@ Compose starts all three. The API waits for Postgres, runs migrations, then serv
 - `GET/POST /requests`
 - `POST /requests/{id}/assign`
 - `POST /requests/{id}/handoff`
-- `POST /requests/{id}/escalate`
+- `POST /requests/{id}/escalate` with `{reason}`
+- `POST /requests/{id}/escalation/acknowledge` with `{directive}` (supervisor)
 - `GET /units`
 - `GET /roster`
 - `GET /reports/shift`
+
+## Dispatch clock and escalation
+
+- Each request stores `dueAt`, set at creation from severity: stat 10 minutes, urgent 20, routine 45. These are demo values, not clinical guidance.
+- The clock measures time to assignment. The server derives the state when requests are read: `ON_TIME`, `AT_RISK` (25% or less of the limit left), `OVERDUE`, then `MET` or `MISSED` once assigned.
+- There is no background job or scheduler. Overdue is computed on read, and a person raises the escalation.
+- An `Escalation` row (one per request) records the trigger (`SLA_BREACH` when past the deadline, otherwise `SUPERVISOR`), reason, who raised it, and the supervisor's acknowledgement and directive.
+- Escalation does not change the request status or block assignment or handoff.
+- Each escalation and acknowledgement writes its audit row in the same transaction.
 
 ## Frontend
 

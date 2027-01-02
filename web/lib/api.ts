@@ -5,6 +5,16 @@ export type Session = {
   user: { username: string; role: string; displayName: string };
 };
 
+function errorMessage(body: string, status: number) {
+  try {
+    const { message } = JSON.parse(body) as { message?: string | string[] };
+    if (message) return Array.isArray(message) ? message.join(", ") : message;
+  } catch {
+    // Not JSON: fall through to the raw body.
+  }
+  return body || `Request failed (${status})`;
+}
+
 export async function api<T>(path: string, options: RequestInit = {}, token?: string): Promise<T> {
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
@@ -15,7 +25,7 @@ export async function api<T>(path: string, options: RequestInit = {}, token?: st
     },
   });
   if (!response.ok) {
-    throw new Error(await response.text());
+    throw new Error(errorMessage(await response.text(), response.status));
   }
   return response.json() as Promise<T>;
 }

@@ -1,11 +1,15 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { RequestStatus, Role } from "@prisma/client";
+import { EscalationTrigger, Prisma, RequestStatus, Role } from "@prisma/client";
 import { PrismaService } from "./prisma.service";
+import { dueAtFor, isSeverity, slaFor } from "./sla";
+
+const MAX_TEXT = 500;
 
 export type Actor = {
   displayName: string;
@@ -16,11 +20,13 @@ export type Actor = {
 export class WorkflowService {
   constructor(private readonly prisma: PrismaService) {}
 
-  listRequests() {
-    return this.prisma.request.findMany({
-      include: { assignment: true, handoffs: true },
+  async listRequests() {
+    const requests = await this.prisma.request.findMany({
+      include: { assignment: true, handoffs: true, escalation: true },
       orderBy: { createdAt: "desc" },
     });
+    const now = new Date();
+    return requests.map((request) => ({ ...request, sla: slaFor(request, now) }));
   }
 
   listUnits() {
@@ -38,7 +44,22 @@ export class WorkflowService {
     },
   ) {
     this.requireRole(actor, [Role.CHARGE_NURSE, Role.SUPERVISOR]);
-    const request = await this.prisma.request.create({ data: body });
+    const severity = body?.severity;
+    if (!isSeverity(severity)) {
+      throw new BadRequestException("Severity must be stat, urgent, or routine");
+    }
+    const createdAt = new Date();
+    const request = await this.prisma.request.create({
+      data: {
+        kind: this.requiredText(body.kind, "Kind"),
+        patientRef: this.requiredText(body.patientRef, "Patient"),
+        origin: this.requiredText(body.origin, "Origin"),
+        destination: this.requiredText(body.destination, "Destination"),
+        severity,
+        createdAt,
+        dueAt: dueAtFor(severity, createdAt),
+      },
+    });
     await this.audit(actor.displayName, "request.create", request.id);
     return request;
   }
@@ -94,6 +115,88 @@ export class WorkflowService {
     return updated;
   }
 
+  async escalate(actor: Actor, requestId: string, reason: string) {
+    const text = this.requiredText(reason, "Reason", MAX_TEXT);
+    const request = await this.prisma.request.findUnique({
+      where: { id: requestId },
+      include: { assignment: true, escalation: true },
+    });
+    if (!request) {
+      throw new NotFoundException("Request not found");
+    }
+    if (request.status === RequestStatus.HANDED_OFF) {
+      throw new BadRequestException("Handed-off requests cannot be escalated");
+    }
+    if (request.escalation) {
+      throw new ConflictException("Request is already escalated");
+    }
+    const { state } = slaFor(request, new Date());
+    const overdueAndOpen = request.status === RequestStatus.OPEN && state === "OVERDUE";
+    if (actor.role !== Role.SUPERVISOR && !overdueAndOpen) {
+      throw new ForbiddenException(
+        "Only a supervisor can escalate before an open request is overdue",
+      );
+    }
+    const trigger =
+      state === "OVERDUE" || state === "MISSED"
+        ? EscalationTrigger.SLA_BREACH
+        : EscalationTrigger.SUPERVISOR;
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const escalation = await tx.escalation.create({
+          data: { requestId, trigger, reason: text, raisedBy: actor.displayName },
+        });
+        await this.audit(actor.displayName, "request.escalate", requestId, tx);
+        return escalation;
+      });
+    } catch (error) {
+      // A concurrent escalation won the unique requestId.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException("Request is already escalated");
+      }
+      throw error;
+    }
+  }
+
+  async acknowledge(actor: Actor, requestId: string, directive: string) {
+    this.requireRole(actor, [Role.SUPERVISOR]);
+    const text = this.requiredText(directive, "Directive", MAX_TEXT);
+    const escalation = await this.prisma.escalation.findUnique({ where: { requestId } });
+    if (!escalation) {
+      throw new NotFoundException("Escalation not found");
+    }
+    if (escalation.acknowledgedAt) {
+      throw new ConflictException("Escalation is already acknowledged");
+    }
+    return this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.escalation.updateMany({
+        where: { requestId, acknowledgedAt: null },
+        data: {
+          acknowledgedBy: actor.displayName,
+          acknowledgedAt: new Date(),
+          directive: text,
+        },
+      });
+      if (count === 0) {
+        throw new ConflictException("Escalation is already acknowledged");
+      }
+      await this.audit(actor.displayName, "request.escalation_acknowledge", requestId, tx);
+      return tx.escalation.findUnique({ where: { requestId } });
+    });
+  }
+
+  private requiredText(value: unknown, field: string, max?: number) {
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!text) {
+      throw new BadRequestException(`${field} is required`);
+    }
+    if (max && text.length > max) {
+      throw new BadRequestException(`${field} must be ${max} characters or fewer`);
+    }
+    return text;
+  }
+
   private async getRequest(id: string) {
     const request = await this.prisma.request.findUnique({ where: { id } });
     if (!request) {
@@ -108,8 +211,13 @@ export class WorkflowService {
     }
   }
 
-  private audit(actorName: string, action: string, detail: string) {
-    return this.prisma.auditEvent.create({
+  private audit(
+    actorName: string,
+    action: string,
+    detail: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ) {
+    return client.auditEvent.create({
       data: { actorName, action, detail },
     });
   }

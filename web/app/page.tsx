@@ -1,10 +1,21 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, Session } from "../lib/api";
 
 type Unit = { id: string; name: string; kind: string; status: string };
 type Handoff = { id: string; note: string; actorName: string };
+type Escalation = {
+  id: string;
+  trigger: "SLA_BREACH" | "SUPERVISOR";
+  reason: string;
+  raisedBy: string;
+  createdAt: string;
+  acknowledgedBy: string | null;
+  acknowledgedAt: string | null;
+  directive: string | null;
+};
+type Sla = { state: string; dueAt: string; remainingSeconds: number };
 type RequestItem = {
   id: string;
   kind: string;
@@ -15,6 +26,9 @@ type RequestItem = {
   status: string;
   assignment?: { unitId: string; leadName: string } | null;
   handoffs: Handoff[];
+  createdAt: string;
+  escalation: Escalation | null;
+  sla: Sla;
 };
 
 const DEMO_ACCOUNTS = [
@@ -31,6 +45,26 @@ function locationName(value: string) {
   return trimmed.replace(/\s+bay\s+\d+$/i, "");
 }
 
+// Counts down from the server's remainingSeconds, so browser clock skew does not matter.
+function clockFor(request: RequestItem, elapsedSeconds: number) {
+  const { state, dueAt, remainingSeconds } = request.sla;
+  if (state === "MET") return { state, label: "Met" };
+  if (state === "MISSED") return { state, label: "Missed" };
+  const remaining = remainingSeconds - elapsedSeconds;
+  if (remaining <= 0) {
+    return { state: "OVERDUE", label: `${Math.floor(-remaining / 60)} min overdue` };
+  }
+  const limit = (Date.parse(dueAt) - Date.parse(request.createdAt)) / 1000;
+  return {
+    state: remaining <= limit * 0.25 ? "AT_RISK" : "ON_TIME",
+    label: `${Math.ceil(remaining / 60)} min left`,
+  };
+}
+
+function timeOf(value: string) {
+  return new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
 export default function HomePage() {
   const [session, setSession] = useState<Session | null>(null);
   const [username, setUsername] = useState("charge");
@@ -41,14 +75,23 @@ export default function HomePage() {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [selectedUnits, setSelectedUnits] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState("");
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const [directives, setDirectives] = useState<Record<string, string>>({});
   const [now, setNow] = useState(() => new Date());
+  const [fetchedAt, setFetchedAt] = useState(0);
+  // Only the newest fetch may update the board; a slow poll must not undo an action.
+  const latestFetch = useRef(0);
 
   async function refresh(token: string) {
+    const sequence = ++latestFetch.current;
     const [nextRequests, nextUnits] = await Promise.all([
       api<RequestItem[]>("/requests", {}, token),
       api<Unit[]>("/units", {}, token),
     ]);
+    if (sequence !== latestFetch.current) return;
     setRequests(nextRequests);
+    setFetchedAt(Date.now());
+    setNow(new Date());
     setUnits(nextUnits);
     setSelectedId((current) => current || nextRequests[0]?.id || "");
   }
@@ -62,13 +105,31 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30000);
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    const timer = window.setInterval(() => {
+      refresh(session.token).catch((err: Error) => setError(err.message));
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [session]);
 
   const selected = requests.find((request) => request.id === selectedId) || requests[0];
   const canCreate = session ? session.user.role !== "TRANSPORT_LEAD" : false;
   const canMove = session ? session.user.role !== "CHARGE_NURSE" : false;
+  const isSupervisor = session?.user.role === "SUPERVISOR";
+  const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - fetchedAt) / 1000));
+  const escalated = requests.filter((request) => request.escalation && !request.escalation.acknowledgedAt);
+  // Mirrors the API rule; the API is the authority.
+  const canEscalate =
+    !!selected &&
+    !selected.escalation &&
+    selected.status !== "HANDED_OFF" &&
+    (isSupervisor ||
+      (selected.status === "OPEN" && clockFor(selected, elapsedSeconds).state === "OVERDUE"));
 
   const censusRows = useMemo(() => {
     const locations = new Map<string, { cells: { id: string; label: string; tone: "taken" | "hold" | "open" }[] }>();
@@ -122,6 +183,21 @@ export default function HomePage() {
           text: `${handoff.actorName}: ${handoff.note}`,
         });
       }
+      const escalation = request.escalation;
+      if (escalation) {
+        items.push({
+          id: `${escalation.id}-raised`,
+          stamp: "Escalated",
+          text: `${request.patientRef} · ${escalation.raisedBy} at ${timeOf(escalation.createdAt)}: ${escalation.reason}`,
+        });
+        if (escalation.acknowledgedAt) {
+          items.push({
+            id: `${escalation.id}-ack`,
+            stamp: "Acknowledged",
+            text: `${request.patientRef} · ${escalation.acknowledgedBy} at ${timeOf(escalation.acknowledgedAt)}: ${escalation.directive}`,
+          });
+        }
+      }
       return items;
     });
   }, [requests]);
@@ -137,6 +213,7 @@ export default function HomePage() {
       window.localStorage.setItem("lantern-session", JSON.stringify(next));
       setSession(next);
       await refresh(next.token);
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     }
@@ -165,6 +242,7 @@ export default function HomePage() {
       formElement.reset();
       setSelectedId(created.id);
       await refresh(session.token);
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create request");
     }
@@ -177,6 +255,7 @@ export default function HomePage() {
     try {
       await api(`/requests/${requestId}/assign`, { method: "POST", body: JSON.stringify({ unitId }) }, session.token);
       await refresh(session.token);
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not assign unit");
     }
@@ -196,12 +275,28 @@ export default function HomePage() {
         session.token,
       );
       await refresh(session.token);
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record handoff");
     }
   }
 
+  async function submitEscalation(event: FormEvent, path: string, body: object, fallback: string) {
+    event.preventDefault();
+    if (!session) return;
+    try {
+      await api(path, { method: "POST", body: JSON.stringify(body) }, session.token);
+      await refresh(session.token);
+      setError("");
+    } catch (err) {
+      // Someone else may have acted first, so show the current state with the reason.
+      await refresh(session.token).catch(() => undefined);
+      setError(err instanceof Error ? err.message : fallback);
+    }
+  }
+
   function signOut() {
+    latestFetch.current++;
     window.localStorage.removeItem("lantern-session");
     setSession(null);
     setRequests([]);
@@ -325,6 +420,18 @@ export default function HomePage() {
         </section>
 
         <aside className="queue">
+          {escalated.length > 0 ? (
+            <section className="escalated" aria-label="Escalated">
+              <h2>Escalated ({escalated.length})</h2>
+              {escalated.map((request) => (
+                <button className="clip" key={request.id} type="button" onClick={() => setSelectedId(request.id)}>
+                  <span className={`sev ${request.severity}`}>{request.severity}</span>
+                  <div className="id">{request.patientRef}</div>
+                  <div className="route">{request.escalation?.reason}</div>
+                </button>
+              ))}
+            </section>
+          ) : null}
           <h2>Transport clipboard</h2>
           {requests.map((request) => (
             <button
@@ -339,11 +446,14 @@ export default function HomePage() {
                 {request.origin} → {request.destination}
               </div>
               <div className="route">{request.status.replace("_", " ")}</div>
+              <div className={`chip ${clockFor(request, elapsedSeconds).state}`}>
+                {clockFor(request, elapsedSeconds).label}
+              </div>
             </button>
           ))}
 
           {selected ? (
-            <div className="detail">
+            <section className="detail" aria-label="Request detail">
               <h3>{selected.patientRef}</h3>
               <div>
                 {selected.origin} → {selected.destination}
@@ -399,7 +509,89 @@ export default function HomePage() {
                   {handoffItem.actorName}: {handoffItem.note}
                 </p>
               ))}
-            </div>
+              {selected.escalation ? (
+                <div className="record">
+                  <h4>Escalation</h4>
+                  <dl>
+                    <dt>Reason</dt>
+                    <dd>{selected.escalation.reason}</dd>
+                    <dt>Raised</dt>
+                    <dd>
+                      {selected.escalation.raisedBy} at {timeOf(selected.escalation.createdAt)}
+                    </dd>
+                    {selected.escalation.acknowledgedAt ? (
+                      <>
+                        <dt>Acknowledged</dt>
+                        <dd>
+                          {selected.escalation.acknowledgedBy} at {timeOf(selected.escalation.acknowledgedAt)}
+                        </dd>
+                        <dt>Directive</dt>
+                        <dd>{selected.escalation.directive}</dd>
+                      </>
+                    ) : (
+                      <>
+                        <dt>Status</dt>
+                        <dd>Awaiting supervisor</dd>
+                      </>
+                    )}
+                  </dl>
+                </div>
+              ) : null}
+              {canEscalate ? (
+                <form
+                  onSubmit={(event) =>
+                    submitEscalation(
+                      event,
+                      `/requests/${selected.id}/escalate`,
+                      { reason: reasons[selected.id] || "" },
+                      "Could not escalate",
+                    )
+                  }
+                >
+                  <label>
+                    Escalation reason
+                    <textarea
+                      required
+                      maxLength={500}
+                      value={reasons[selected.id] || ""}
+                      onChange={(event) =>
+                        setReasons((current) => ({ ...current, [selected.id]: event.target.value }))
+                      }
+                    />
+                  </label>
+                  <button className="handoff" type="submit">
+                    Escalate
+                  </button>
+                </form>
+              ) : null}
+              {selected.escalation && !selected.escalation.acknowledgedAt && isSupervisor ? (
+                <form
+                  onSubmit={(event) =>
+                    submitEscalation(
+                      event,
+                      `/requests/${selected.id}/escalation/acknowledge`,
+                      { directive: directives[selected.id] || "" },
+                      "Could not acknowledge",
+                    )
+                  }
+                >
+                  <label>
+                    Supervisor directive
+                    <textarea
+                      required
+                      maxLength={500}
+                      value={directives[selected.id] || ""}
+                      onChange={(event) =>
+                        setDirectives((current) => ({ ...current, [selected.id]: event.target.value }))
+                      }
+                    />
+                  </label>
+                  <button className="handoff" type="submit">
+                    Acknowledge
+                  </button>
+                </form>
+              ) : null}
+            </section>
           ) : null}
 
           {canCreate ? (
