@@ -1,15 +1,17 @@
 import type { ReactNode } from "react";
-import { Fraunces, Outfit } from "next/font/google";
+import { Source_Sans_3, Source_Serif_4 } from "next/font/google";
 import "./globals.css";
 
-const display = Fraunces({
+const sans = Source_Sans_3({
   subsets: ["latin"],
-  variable: "--font-display",
+  weight: ["400", "600", "700"],
+  variable: "--font-sans",
 });
 
-const sans = Outfit({
+const display = Source_Serif_4({
   subsets: ["latin"],
-  variable: "--font-sans",
+  weight: ["600"],
+  variable: "--font-display",
 });
 
 export const metadata = {
@@ -20,7 +22,7 @@ export const metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body className={`${display.variable} ${sans.variable}`}>{children}</body>
+      <body className={`${sans.variable} ${display.variable}`}>{children}</body>
     </html>
   );
 }

@@ -17,11 +17,19 @@ type RequestItem = {
   handoffs: Handoff[];
 };
 
-const COLUMNS = [
-  { key: "OPEN", label: "Open" },
-  { key: "ASSIGNED", label: "Assigned" },
-  { key: "HANDED_OFF", label: "Handed off" },
+const DEMO_ACCOUNTS = [
+  { username: "charge", label: "Avery Chen · Charge nurse" },
+  { username: "transport", label: "Luis Ortega · Transport lead" },
+  { username: "supervisor", label: "Morgan Hale · House supervisor" },
 ];
+
+function locationName(value: string) {
+  const trimmed = value.trim();
+  if (/^ed\b/i.test(trimmed)) return "ED";
+  if (/^4\s*west/i.test(trimmed)) return "4 West";
+  if (/bed\s*4\s*west/i.test(trimmed)) return "4 West";
+  return trimmed.replace(/\s+bay\s+\d+$/i, "");
+}
 
 export default function HomePage() {
   const [session, setSession] = useState<Session | null>(null);
@@ -32,6 +40,8 @@ export default function HomePage() {
   const [error, setError] = useState("");
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [selectedUnits, setSelectedUnits] = useState<Record<string, string>>({});
+  const [selectedId, setSelectedId] = useState("");
+  const [now, setNow] = useState(() => new Date());
 
   async function refresh(token: string) {
     const [nextRequests, nextUnits] = await Promise.all([
@@ -40,6 +50,7 @@ export default function HomePage() {
     ]);
     setRequests(nextRequests);
     setUnits(nextUnits);
+    setSelectedId((current) => current || nextRequests[0]?.id || "");
   }
 
   useEffect(() => {
@@ -50,15 +61,70 @@ export default function HomePage() {
     refresh(saved.token).catch((err: Error) => setError(err.message));
   }, []);
 
-  const metrics = useMemo(
-    () => ({
-      open: requests.filter((item) => item.status === "OPEN").length,
-      assigned: requests.filter((item) => item.status === "ASSIGNED").length,
-      handed: requests.filter((item) => item.status === "HANDED_OFF").length,
-      stat: requests.filter((item) => item.severity === "stat").length,
-    }),
-    [requests],
-  );
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const selected = requests.find((request) => request.id === selectedId) || requests[0];
+  const canCreate = session ? session.user.role !== "TRANSPORT_LEAD" : false;
+  const canMove = session ? session.user.role !== "CHARGE_NURSE" : false;
+
+  const censusRows = useMemo(() => {
+    const locations = new Map<string, { cells: { id: string; label: string; tone: "taken" | "hold" | "open" }[] }>();
+
+    function ensure(name: string) {
+      if (!locations.has(name)) locations.set(name, { cells: [] });
+      return locations.get(name)!;
+    }
+
+    for (const unit of units) {
+      const row = ensure(unit.kind === "bed" ? locationName(unit.name) : "Transport");
+      row.cells.push({
+        id: unit.id,
+        label: unit.kind === "vehicle" ? unit.name.replace("Transport ", "T") : unit.name.replace(/^Bed\s+/i, ""),
+        tone: unit.status === "available" ? "open" : "taken",
+      });
+    }
+
+    for (const request of requests) {
+      if (request.status === "HANDED_OFF") continue;
+      const origin = ensure(locationName(request.origin));
+      origin.cells.push({
+        id: `${request.id}-origin`,
+        label: request.patientRef.replace("LN-", ""),
+        tone: request.severity === "stat" ? "hold" : "taken",
+      });
+      const destination = ensure(locationName(request.destination));
+      destination.cells.push({
+        id: `${request.id}-dest`,
+        label: request.patientRef.replace("LN-", ""),
+        tone: "hold",
+      });
+    }
+
+    return [...locations.entries()];
+  }, [requests, units]);
+
+  const timeline = useMemo(() => {
+    return requests.flatMap((request) => {
+      const items = [
+        {
+          id: `${request.id}-status`,
+          stamp: request.status.replaceAll("_", " "),
+          text: `${request.patientRef} ${request.origin} → ${request.destination}`,
+        },
+      ];
+      for (const handoff of request.handoffs) {
+        items.push({
+          id: handoff.id,
+          stamp: "Handoff",
+          text: `${handoff.actorName}: ${handoff.note}`,
+        });
+      }
+      return items;
+    });
+  }, [requests]);
 
   async function login(event: FormEvent) {
     event.preventDefault();
@@ -82,7 +148,7 @@ export default function HomePage() {
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     try {
-      await api(
+      const created = await api<RequestItem>(
         "/requests",
         {
           method: "POST",
@@ -97,6 +163,7 @@ export default function HomePage() {
         session.token,
       );
       formElement.reset();
+      setSelectedId(created.id);
       await refresh(session.token);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create request");
@@ -107,230 +174,285 @@ export default function HomePage() {
     if (!session) return;
     const unitId = selectedUnits[requestId] || units[0]?.id;
     if (!unitId) return;
-    await api(
-      `/requests/${requestId}/assign`,
-      { method: "POST", body: JSON.stringify({ unitId }) },
-      session.token,
-    );
-    await refresh(session.token);
+    try {
+      await api(`/requests/${requestId}/assign`, { method: "POST", body: JSON.stringify({ unitId }) }, session.token);
+      await refresh(session.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not assign unit");
+    }
   }
 
   async function handoff(requestId: string) {
     if (!session) return;
-    await api(
-      `/requests/${requestId}/handoff`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          note: notes[requestId] || "Patient received. Transport clear.",
-        }),
-      },
-      session.token,
-    );
-    await refresh(session.token);
+    try {
+      await api(
+        `/requests/${requestId}/handoff`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            note: notes[requestId] || "Patient received. Transport clear.",
+          }),
+        },
+        session.token,
+      );
+      await refresh(session.token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record handoff");
+    }
+  }
+
+  function signOut() {
+    window.localStorage.removeItem("lantern-session");
+    setSession(null);
+    setRequests([]);
+    setUnits([]);
+    setSelectedId("");
+    setError("");
   }
 
   if (!session) {
     return (
-      <div className="login-shell">
-        <section className="login-brand">
-          <div className="brand-mark">
-            <span />
-            Lantern After Hours
-          </div>
+      <div className="login">
+        <section className="ward">
           <div>
-            <h1>Night operations, held in one board.</h1>
-            <p>Transport, beds, and handoffs for the overnight desk.</p>
+            <div className="brand">Lantern After Hours</div>
+            <h1>The house is on the board.</h1>
+            <p className="muted" style={{ maxWidth: "42ch" }}>
+              Unit census, bed holds, and transport live on one night whiteboard.
+            </p>
           </div>
-          <p className="muted">Demo accounts: charge, transport, supervisor</p>
-        </section>
-        <section className="login-panel">
-          <form className="login-card" onSubmit={login}>
-            <h2>Sign in</h2>
-            <p className="muted">Use the seeded night-desk accounts. Password: lantern</p>
-            <label>
-              Username
-              <input value={username} onChange={(event) => setUsername(event.target.value)} />
-            </label>
-            <label>
-              Password
-              <input
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </label>
-            <div style={{ marginTop: 22 }}>
-              <button className="primary" type="submit">
-                Enter the board
-              </button>
+          <div className="ward-preview">
+            <div>
+              <span>Charge nurse</span>
+              <b>Opens requests</b>
             </div>
-            {error ? <p className="error">{error}</p> : null}
-          </form>
+            <div>
+              <span>Transport lead</span>
+              <b>Assigns and hands off</b>
+            </div>
+            <div>
+              <span>House supervisor</span>
+              <b>Watches the night</b>
+            </div>
+          </div>
         </section>
+        <form className="station" onSubmit={login}>
+          <div className="brand">Night station</div>
+          <h1>Badge in</h1>
+          <p className="muted">Seeded overnight accounts. Password lantern.</p>
+          <div className="badges">
+            {DEMO_ACCOUNTS.map((account) => (
+              <button
+                key={account.username}
+                type="button"
+                className={username === account.username ? "active" : ""}
+                onClick={() => setUsername(account.username)}
+              >
+                {account.label}
+              </button>
+            ))}
+          </div>
+          <label>
+            Username
+            <input value={username} onChange={(event) => setUsername(event.target.value)} />
+          </label>
+          <label>
+            Password
+            <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} />
+          </label>
+          <button className="enter" type="submit">
+            Enter night station
+          </button>
+          {error ? <p className="error">{error}</p> : null}
+        </form>
       </div>
     );
   }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-mark">
-          <span />
-          Lantern
+    <div className="app">
+      <header className="top">
+        <strong>Lantern After Hours</strong>
+        <div className="clock">
+          NIGHT SHIFT · {now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · HOUSE OPEN
         </div>
-        <h1>After Hours</h1>
-        <div className="role-chip">{session.user.role.replace("_", " ")}</div>
-        <p className="muted">{session.user.displayName}</p>
-        <div className="unit-list">
-          {units.map((unit) => (
-            <div className="unit-chip" key={unit.id}>
-              <strong>{unit.name}</strong>
-              <span className="muted">
-                {unit.kind} · {unit.status}
-              </span>
-            </div>
-          ))}
-        </div>
-      </aside>
-
-      <section className="workspace">
-        <div className="topbar">
-          <div>
-            <p className="muted">Regional medical center</p>
-            <h1 className="app-title">Night board</h1>
-          </div>
-          <button
-            className="ghost"
-            type="button"
-            onClick={() => {
-              window.localStorage.removeItem("lantern-session");
-              setSession(null);
-            }}
-          >
-            Sign out
+        <div>
+          {session.user.displayName}
+          <button type="button" onClick={signOut}>
+            Badge out
           </button>
         </div>
+      </header>
 
-        <div className="metrics">
-          <div className="metric">
-            <span>Open</span>
-            <strong>{metrics.open}</strong>
-          </div>
-          <div className="metric">
-            <span>Assigned</span>
-            <strong>{metrics.assigned}</strong>
-          </div>
-          <div className="metric">
-            <span>Handed off</span>
-            <strong>{metrics.handed}</strong>
-          </div>
-          <div className="metric">
-            <span>STAT</span>
-            <strong>{metrics.stat}</strong>
-          </div>
-        </div>
-
-        {session.user.role !== "TRANSPORT_LEAD" ? (
-          <form className="panel" onSubmit={createRequest}>
-            <h2>Open a transport request</h2>
-            <div className="create-grid">
-              <label>
-                Patient
-                <input name="patientRef" placeholder="LN-2048" required />
-              </label>
-              <label>
-                Origin
-                <input name="origin" placeholder="ED Bay 2" required />
-              </label>
-              <label>
-                Destination
-                <input name="destination" placeholder="CT" required />
-              </label>
-              <label>
-                Severity
-                <select name="severity" defaultValue="urgent">
-                  <option value="routine">routine</option>
-                  <option value="urgent">urgent</option>
-                  <option value="stat">stat</option>
-                </select>
-              </label>
-              <button className="primary" type="submit">
-                Create
-              </button>
-            </div>
-            {error ? <p className="error">{error}</p> : null}
-          </form>
-        ) : null}
-
-        <div className="board">
-          {COLUMNS.map((column) => (
-            <section className="column" key={column.key}>
-              <h2>{column.label}</h2>
-              {requests
-                .filter((request) => request.status === column.key)
-                .map((request) => (
-                  <article className="request-card" key={request.id}>
-                    <header>
-                      <strong>{request.patientRef}</strong>
-                      <span className={`pill ${request.severity}`}>{request.severity}</span>
-                    </header>
-                    <div className="route">
-                      <span>{request.origin}</span>
-                      <span>→</span>
-                      <span>{request.destination}</span>
+      <div className="floor">
+        <section className="census">
+          <h2>Unit census</h2>
+          <div>
+            {censusRows.map(([name, row]) => (
+              <article className="unit-row" key={name}>
+                <h3>{name}</h3>
+                <div className="beds">
+                  {row.cells.map((cell) => (
+                    <div className={`bed ${cell.tone === "open" ? "" : cell.tone}`} key={cell.id}>
+                      {cell.label}
                     </div>
-                    <span className={`pill ${request.status.toLowerCase()}`}>{column.label}</span>
-                    {request.status === "OPEN" && session.user.role !== "CHARGE_NURSE" ? (
-                      <div className="actions" style={{ marginTop: 14 }}>
-                        <select
-                          value={selectedUnits[request.id] || units[0]?.id || ""}
-                          onChange={(event) =>
-                            setSelectedUnits((current) => ({
-                              ...current,
-                              [request.id]: event.target.value,
-                            }))
-                          }
-                        >
-                          {units.map((unit) => (
-                            <option key={unit.id} value={unit.id}>
-                              {unit.name}
-                            </option>
-                          ))}
-                        </select>
-                        <button className="primary" type="button" onClick={() => assign(request.id)}>
-                          Assign
-                        </button>
-                      </div>
-                    ) : null}
-                    {request.status === "ASSIGNED" && session.user.role !== "CHARGE_NURSE" ? (
-                      <div style={{ marginTop: 14 }}>
-                        <textarea
-                          value={notes[request.id] || ""}
-                          placeholder="Handoff note"
-                          onChange={(event) =>
-                            setNotes((current) => ({
-                              ...current,
-                              [request.id]: event.target.value,
-                            }))
-                          }
-                        />
-                        <button className="primary" type="button" onClick={() => handoff(request.id)}>
-                          Record handoff
-                        </button>
-                      </div>
-                    ) : null}
-                    {request.handoffs.map((handoffItem) => (
-                      <p className="handoff-note" key={handoffItem.id}>
-                        {handoffItem.actorName}: {handoffItem.note}
-                      </p>
-                    ))}
-                  </article>
-                ))}
-            </section>
+                  ))}
+                </div>
+                <div className="count">
+                  {row.cells.filter((cell) => cell.tone !== "open").length} / {row.cells.length}
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="timeline">
+            <h2>Shift timeline</h2>
+            <ol>
+              {timeline.length === 0 ? (
+                <li>
+                  <time>Now</time>
+                  <span>No night traffic yet.</span>
+                </li>
+              ) : (
+                timeline.map((item) => (
+                  <li key={item.id}>
+                    <time>{item.stamp}</time>
+                    <span>{item.text}</span>
+                  </li>
+                ))
+              )}
+            </ol>
+          </div>
+        </section>
+
+        <aside className="queue">
+          <h2>Transport clipboard</h2>
+          {requests.map((request) => (
+            <button
+              className={`clip ${selected?.id === request.id ? "active" : ""}`}
+              key={request.id}
+              type="button"
+              onClick={() => setSelectedId(request.id)}
+            >
+              <span className={`sev ${request.severity}`}>{request.severity}</span>
+              <div className="id">{request.patientRef}</div>
+              <div className="route">
+                {request.origin} → {request.destination}
+              </div>
+              <div className="route">{request.status.replace("_", " ")}</div>
+            </button>
           ))}
-        </div>
-      </section>
+
+          {selected ? (
+            <div className="detail">
+              <h3>{selected.patientRef}</h3>
+              <div>
+                {selected.origin} → {selected.destination}
+              </div>
+              <p className="muted">{selected.status.replace("_", " ")}</p>
+              {selected.status === "OPEN" && canMove ? (
+                <>
+                  <label>
+                    Assign unit
+                    <select
+                      value={selectedUnits[selected.id] || units[0]?.id || ""}
+                      onChange={(event) =>
+                        setSelectedUnits((current) => ({
+                          ...current,
+                          [selected.id]: event.target.value,
+                        }))
+                      }
+                    >
+                      {units.map((unit) => (
+                        <option key={unit.id} value={unit.id}>
+                          {unit.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button className="handoff" type="button" onClick={() => assign(selected.id)}>
+                    Assign and send
+                  </button>
+                </>
+              ) : null}
+              {selected.status === "ASSIGNED" && canMove ? (
+                <>
+                  <label>
+                    Handoff note
+                    <textarea
+                      value={notes[selected.id] || ""}
+                      placeholder="Patient received. Transport clear."
+                      onChange={(event) =>
+                        setNotes((current) => ({
+                          ...current,
+                          [selected.id]: event.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                  <button className="handoff" type="button" onClick={() => handoff(selected.id)}>
+                    Record handoff
+                  </button>
+                </>
+              ) : null}
+              {selected.handoffs.map((handoffItem) => (
+                <p key={handoffItem.id}>
+                  {handoffItem.actorName}: {handoffItem.note}
+                </p>
+              ))}
+            </div>
+          ) : null}
+
+          {canCreate ? (
+            <form className="detail" onSubmit={createRequest}>
+              <h3>New request</h3>
+              <div className="create-grid">
+                <label>
+                  Patient
+                  <input name="patientRef" placeholder="LN-2048" required />
+                </label>
+                <label>
+                  Origin
+                  <input name="origin" placeholder="ED Bay 2" required />
+                </label>
+                <label>
+                  Destination
+                  <input name="destination" placeholder="CT" required />
+                </label>
+                <label>
+                  Severity
+                  <select name="severity" defaultValue="urgent">
+                    <option value="routine">routine</option>
+                    <option value="urgent">urgent</option>
+                    <option value="stat">stat</option>
+                  </select>
+                </label>
+                <button className="enter" type="submit">
+                  Open request
+                </button>
+              </div>
+            </form>
+          ) : null}
+          {error ? <p className="error">{error}</p> : null}
+        </aside>
+      </div>
+
+      <footer className="roster">
+        <span>On call</span>
+        <span>
+          <b>Hale</b> house
+        </span>
+        <span>
+          <b>Ortega</b> transport
+        </span>
+        <span>
+          <b>Chen</b> charge
+        </span>
+        {units.map((unit) => (
+          <span key={unit.id}>
+            {unit.name} · {unit.status}
+          </span>
+        ))}
+      </footer>
     </div>
   );
 }
