@@ -144,6 +144,14 @@ export class WorkflowService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        // Locks the row and fails if a handoff or assignment changed the status since the read.
+        const { count } = await tx.request.updateMany({
+          where: { id: requestId, status: request.status },
+          data: { status: request.status },
+        });
+        if (count === 0) {
+          throw new ConflictException("Request changed, try again");
+        }
         const escalation = await tx.escalation.create({
           data: { requestId, trigger, reason: text, raisedBy: actor.displayName },
         });

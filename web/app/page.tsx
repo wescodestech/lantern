@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, Session } from "../lib/api";
 
 type Unit = { id: string; name: string; kind: string; status: string };
-type Handoff = { id: string; note: string; actorName: string };
+type Handoff = { id: string; note: string; actorName: string; createdAt: string };
 type Escalation = {
   id: string;
   trigger: "SLA_BREACH" | "SUPERVISOR";
@@ -72,6 +72,8 @@ export default function HomePage() {
   const [requests, setRequests] = useState<RequestItem[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [error, setError] = useState("");
+  // Kept apart from action errors so a good poll clears only its own failure.
+  const [pollError, setPollError] = useState("");
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [selectedUnits, setSelectedUnits] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState("");
@@ -89,6 +91,7 @@ export default function HomePage() {
       api<Unit[]>("/units", {}, token),
     ]);
     if (sequence !== latestFetch.current) return;
+    setPollError("");
     setRequests(nextRequests);
     setFetchedAt(Date.now());
     setNow(new Date());
@@ -96,12 +99,21 @@ export default function HomePage() {
     setSelectedId((current) => current || nextRequests[0]?.id || "");
   }
 
+  // Background fetch; a failure that a newer fetch has overtaken is ignored.
+  function poll(token: string) {
+    const pending = refresh(token);
+    const sequence = latestFetch.current;
+    pending.catch((err: Error) => {
+      if (sequence === latestFetch.current) setPollError(err.message);
+    });
+  }
+
   useEffect(() => {
     const raw = window.localStorage.getItem("lantern-session");
     if (!raw) return;
     const saved = JSON.parse(raw) as Session;
     setSession(saved);
-    refresh(saved.token).catch((err: Error) => setError(err.message));
+    poll(saved.token);
   }, []);
 
   useEffect(() => {
@@ -111,9 +123,7 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!session) return;
-    const timer = window.setInterval(() => {
-      refresh(session.token).catch((err: Error) => setError(err.message));
-    }, 30000);
+    const timer = window.setInterval(() => poll(session.token), 30000);
     return () => window.clearInterval(timer);
   }, [session]);
 
@@ -168,38 +178,44 @@ export default function HomePage() {
   }, [requests, units]);
 
   const timeline = useMemo(() => {
-    return requests.flatMap((request) => {
-      const items = [
+    const items = requests.flatMap((request) => {
+      const entries = [
         {
           id: `${request.id}-status`,
+          at: request.createdAt,
           stamp: request.status.replaceAll("_", " "),
           text: `${request.patientRef} ${request.origin} → ${request.destination}`,
         },
       ];
       for (const handoff of request.handoffs) {
-        items.push({
+        entries.push({
           id: handoff.id,
+          at: handoff.createdAt,
           stamp: "Handoff",
-          text: `${handoff.actorName}: ${handoff.note}`,
+          text: `${request.patientRef} · ${handoff.actorName} at ${timeOf(handoff.createdAt)}: ${handoff.note}`,
         });
       }
       const escalation = request.escalation;
       if (escalation) {
-        items.push({
+        entries.push({
           id: `${escalation.id}-raised`,
+          at: escalation.createdAt,
           stamp: "Escalated",
           text: `${request.patientRef} · ${escalation.raisedBy} at ${timeOf(escalation.createdAt)}: ${escalation.reason}`,
         });
         if (escalation.acknowledgedAt) {
-          items.push({
+          entries.push({
             id: `${escalation.id}-ack`,
+            at: escalation.acknowledgedAt,
             stamp: "Acknowledged",
             text: `${request.patientRef} · ${escalation.acknowledgedBy} at ${timeOf(escalation.acknowledgedAt)}: ${escalation.directive}`,
           });
         }
       }
-      return items;
+      return entries;
     });
+    // Oldest first, across all requests.
+    return items.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }, [requests]);
 
   async function login(event: FormEvent) {
@@ -302,7 +318,11 @@ export default function HomePage() {
     setRequests([]);
     setUnits([]);
     setSelectedId("");
+    setNotes({});
+    setReasons({});
+    setDirectives({});
     setError("");
+    setPollError("");
   }
 
   if (!session) {
@@ -625,6 +645,7 @@ export default function HomePage() {
             </form>
           ) : null}
           {error ? <p className="error">{error}</p> : null}
+          {pollError ? <p className="error">{pollError}</p> : null}
         </aside>
       </div>
 
